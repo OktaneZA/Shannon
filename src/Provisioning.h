@@ -12,6 +12,10 @@ struct DeviceConfig {
 };
 
 namespace Provisioning {
+// Merge a provisioning JSON line onto cfg without writing NVS. Returns false
+// with a machine-readable error for malformed or incomplete configuration.
+bool mergeJsonLine(const String& line, DeviceConfig& cfg, String& error);
+
 // Load config from NVS. config.valid is false if not yet provisioned.
 DeviceConfig load();
 

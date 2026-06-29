@@ -22,6 +22,10 @@
 #define POLL_MIN_INTERVAL_MS  180000UL            // never poll faster than 3 min
 #define POLL_BACKOFF_MAX_MS   1800000UL           // back off up to 30 min on 429
 
+// ---- WiFi reconnect scheduling ----
+#define WIFI_RETRY_INITIAL_MS 10000UL              // first retry after 10s
+#define WIFI_RETRY_MAX_MS     300000UL             // back off to at most 5 min
+
 // ---- Time ----
 // POSIX TZ string. Overridable at provisioning time (stored in NVS key "tz").
 // Default: UTC. Example AU Eastern: "AEST-10AEDT,M10.1.0,M4.1.0/3"

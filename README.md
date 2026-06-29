@@ -173,6 +173,26 @@ src/
   Display.{h,cpp}            # LovyanGFX widget rendering
 ```
 
+## Tests
+
+Run the host-side time and retry-policy tests on a machine with a native C++
+compiler:
+
+```powershell
+pio test -e native
+```
+
+Compile the Arduino-side parser, countdown, and provisioning tests without a
+connected board:
+
+```powershell
+pio test -e lilygo-t-display-s3 --without-uploading --without-testing
+```
+
+To execute those tests on hardware, connect the board and omit both `--without`
+flags. CI runs the host tests, firmware build, embedded test compilation, and a
+PowerShell parser check for the installer.
+
 ## Other platforms
 
 The installer is Windows-only (PowerShell). On macOS/Linux:

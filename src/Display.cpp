@@ -123,7 +123,8 @@ void Display::drawRow(int y, const UsageRow& r) {
   lcd.drawString(reset, x, by + 11);
 }
 
-void Display::renderProvider(const Provider& p, bool stale, const String& footerRight) {
+void Display::renderProvider(const Provider& p, bool stale, const String& footerRight,
+                             FetchStatus status) {
   const int W = lcd.width();
   lcd.fillScreen(COL_BG);
 
@@ -156,5 +157,14 @@ void Display::renderProvider(const Provider& p, bool stale, const String& footer
   if (stale) upd += " (stale)";
   lcd.drawString(upd, 8, fy);
   lcd.setTextDatum(lgfx::textdatum::top_right);
+  if (status == FetchStatus::Unauthorized) {
+    lcd.setTextColor(COL_RED, COL_BG);
+  } else if (status == FetchStatus::RateLimited ||
+             status == FetchStatus::NetworkError ||
+             status == FetchStatus::ParseError) {
+    lcd.setTextColor(COL_AMBER, COL_BG);
+  } else {
+    lcd.setTextColor(COL_DIM, COL_BG);
+  }
   lcd.drawString(footerRight, W - 8, fy);
 }

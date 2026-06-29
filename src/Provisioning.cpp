@@ -10,7 +10,8 @@ namespace Provisioning {
 DeviceConfig load() {
   Preferences p;
   DeviceConfig cfg;
-  p.begin(NVS_NS, /*readOnly=*/true);
+  if (!p.begin(NVS_NS, /*readOnly=*/true)) return cfg;
+  bool pending = p.getBool("pending", false);
   cfg.ssid = p.getString("ssid", "");
   cfg.pass = p.getString("pass", "");
   cfg.token = p.getString("token", "");
@@ -18,22 +19,38 @@ DeviceConfig load() {
   cfg.codexAccount = p.getString("x_acct", "");
   cfg.tz = p.getString("tz", DEFAULT_TZ);
   p.end();
-  cfg.valid = cfg.ssid.length() > 0 &&
-              (cfg.token.length() > 0 || cfg.codexToken.length() > 0);
+  cfg.valid = !pending && cfg.ssid.length() > 0 &&
+               (cfg.token.length() > 0 || cfg.codexToken.length() > 0);
   return cfg;
 }
 
 bool save(const DeviceConfig& cfg) {
   Preferences p;
   if (!p.begin(NVS_NS, /*readOnly=*/false)) return false;
+
+  // Mark the namespace before touching any config key. If power is lost or a
+  // write fails, load() will reject the partial update rather than use it.
+  if (p.putBool("pending", true) != sizeof(bool)) {
+    p.end();
+    return false;
+  }
   p.putString("ssid", cfg.ssid);
   p.putString("pass", cfg.pass);
   p.putString("token", cfg.token);
   p.putString("x_tok", cfg.codexToken);
   p.putString("x_acct", cfg.codexAccount);
   p.putString("tz", cfg.tz.length() ? cfg.tz : String(DEFAULT_TZ));
+
+  String expectedTz = cfg.tz.length() ? cfg.tz : String(DEFAULT_TZ);
+  bool verified = p.getString("ssid", "") == cfg.ssid &&
+                  p.getString("pass", "") == cfg.pass &&
+                  p.getString("token", "") == cfg.token &&
+                  p.getString("x_tok", "") == cfg.codexToken &&
+                  p.getString("x_acct", "") == cfg.codexAccount &&
+                  p.getString("tz", "") == expectedTz;
+  if (verified) verified = p.remove("pending");
   p.end();
-  return true;
+  return verified;
 }
 
 void clear() {
@@ -43,20 +60,16 @@ void clear() {
   p.end();
 }
 
-// Parse one complete line as a config object and save it. Emits PROVISION_OK /
-// PROVISION_ERR. Returns true only when a valid config was persisted.
-static bool tryParseAndSave(const String& line) {
-  if (line.length() == 0) return false;
+bool mergeJsonLine(const String& line, DeviceConfig& cfg, String& error) {
+  error = "";
+  if (line.length() == 0) { error = "empty"; return false; }
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, line);
   if (err) {
-    Serial.print("PROVISION_ERR bad_json ");
-    Serial.println(err.c_str());
+    error = "bad_json ";
+    error += err.c_str();
     return false;
   }
-  // Merge onto existing config so a token-only line (refresh) keeps WiFi/tz
-  // and the other provider's token.
-  DeviceConfig cfg = load();
   if (!doc["ssid"].isNull())          cfg.ssid = doc["ssid"].as<const char*>();
   if (!doc["pass"].isNull())          cfg.pass = doc["pass"].as<const char*>();
   if (!doc["token"].isNull())         cfg.token = doc["token"].as<const char*>();
@@ -65,7 +78,24 @@ static bool tryParseAndSave(const String& line) {
   if (!doc["tz"].isNull())            cfg.tz = doc["tz"].as<const char*>();
   if (cfg.tz.isEmpty())               cfg.tz = DEFAULT_TZ;
   if (cfg.ssid.isEmpty() || (cfg.token.isEmpty() && cfg.codexToken.isEmpty())) {
-    Serial.println("PROVISION_ERR missing_fields");
+    error = "missing_fields";
+    return false;
+  }
+  cfg.valid = true;
+  return true;
+}
+
+// Parse one complete line as a config object and save it. Emits PROVISION_OK /
+// PROVISION_ERR. Returns true only when a valid config was persisted.
+static bool tryParseAndSave(const String& line) {
+  if (line.length() == 0) return false;
+  // Merge onto existing config so a token-only line (refresh) keeps WiFi/tz
+  // and the other provider's token.
+  DeviceConfig cfg = load();
+  String error;
+  if (!mergeJsonLine(line, cfg, error)) {
+    Serial.print("PROVISION_ERR ");
+    Serial.println(error);
     return false;
   }
   if (save(cfg)) {

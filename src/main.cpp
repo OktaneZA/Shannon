@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "Display.h"
 #include "Provisioning.h"
+#include "RetryPolicy.h"
 #include "TimeUtil.h"
 #include "UsageClient.h"
 #include "UsageData.h"
@@ -19,17 +20,38 @@ static unsigned long lastCycleMs = 0;
 static unsigned long lastRenderMs = 0;
 #define RENDER_INTERVAL_MS 15000UL  // refresh countdowns from cached data
 
+// ---- WiFi reconnect state (WiFi.begin itself is asynchronous) ----
+static bool wifiAttempted = false;
+static unsigned long lastWifiAttemptMs = 0;
+static unsigned long wifiRetryMs = WIFI_RETRY_INITIAL_MS;
+static bool wifiStatusShown = false;
+
 // ---- buttons ----
 static int lastTop = HIGH, lastBottom = HIGH;
 static unsigned long bottomDownMs = 0;
 
-static bool wifiConnect(uint32_t timeoutMs) {
-  if (WiFi.status() == WL_CONNECTED) return true;
+static bool serviceWifi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiAttempted = false;
+    wifiRetryMs = WIFI_RETRY_INITIAL_MS;
+    wifiStatusShown = false;
+    return true;
+  }
+
+  unsigned long now = millis();
+  if (wifiAttempted &&
+      !RetryPolicy::elapsed(now, lastWifiAttemptMs, wifiRetryMs)) return false;
+
+  bool retrying = wifiAttempted;
   WiFi.mode(WIFI_STA);
   WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - start) < timeoutMs) delay(200);
-  return WiFi.status() == WL_CONNECTED;
+  lastWifiAttemptMs = now;
+  wifiAttempted = true;
+  if (retrying) {
+    wifiRetryMs = RetryPolicy::nextBackoff(wifiRetryMs, WIFI_RETRY_MAX_MS);
+  }
+  wifiStatusShown = false;
+  return false;
 }
 
 static void setupProviders() {
@@ -71,14 +93,32 @@ static void renderVisible() {
   if (p.haveData) {
     unsigned long since = millis() - p.lastPollMs;
     unsigned long nextIn = (since < p.pollIntervalMs) ? (p.pollIntervalMs - since) : 0;
-    String footer = "next: " + String((nextIn + 59999) / 60000) + "m";
+    String footer;
+    switch (p.status) {
+      case FetchStatus::Unauthorized: footer = "RE-AUTH"; break;
+      case FetchStatus::RateLimited:   footer = "RATE LIMITED"; break;
+      case FetchStatus::NetworkError:  footer = "OFFLINE"; break;
+      case FetchStatus::ParseError:    footer = "BAD RESPONSE"; break;
+      default: footer = "next: " + String((nextIn + 59999) / 60000) + "m"; break;
+    }
     bool stale = (millis() - p.lastGoodMs) > (2 * p.pollIntervalMs);
-    display.renderProvider(p, stale, footer);
+    display.renderProvider(p, stale, footer, p.status);
   } else if (p.status == FetchStatus::Unauthorized) {
     display.showStatus(String(p.name) + " re-auth",
                        "Token expired. Re-run installer with -Refresh.", 0xF9A6);
-  } else {
+  } else if (p.lastPollMs == 0) {
     display.showStatus(p.name, "Loading usage...", 0xCD9A);
+  } else {
+    unsigned long since = millis() - p.lastPollMs;
+    unsigned long nextIn = (since < p.pollIntervalMs) ? (p.pollIntervalMs - since) : 0;
+    String retry = " Retrying in " + String((nextIn + 59999) / 60000) + "m.";
+    if (p.status == FetchStatus::RateLimited) {
+      display.showStatus(p.name, "Usage service rate limited." + retry, 0xFD20);
+    } else if (p.status == FetchStatus::ParseError) {
+      display.showStatus(p.name, "Unexpected response from usage service." + retry, 0xFD20);
+    } else {
+      display.showStatus(p.name, "Could not reach usage service." + retry, 0xFD20);
+    }
   }
 }
 
@@ -90,7 +130,8 @@ static void pollProvider(int i) {
     p.lastGoodMs = millis();
     p.pollIntervalMs = POLL_INTERVAL_MS;
   } else if (s == FetchStatus::RateLimited) {
-    p.pollIntervalMs = min(p.pollIntervalMs * 2, (unsigned long)POLL_BACKOFF_MAX_MS);
+    p.pollIntervalMs = RetryPolicy::nextBackoff(p.pollIntervalMs,
+                                                POLL_BACKOFF_MAX_MS);
     if (p.pollIntervalMs < POLL_MIN_INTERVAL_MS) p.pollIntervalMs = POLL_MIN_INTERVAL_MS;
   }
 }
@@ -98,23 +139,31 @@ static void pollProvider(int i) {
 static bool anyPollDue() {
   for (int k = 0; k < nEnabled; k++) {
     Provider& p = providers[enabledIdx[k]];
-    if (p.lastPollMs == 0 || (millis() - p.lastPollMs) >= p.pollIntervalMs) return true;
+    if (p.lastPollMs == 0 ||
+        RetryPolicy::elapsed(millis(), p.lastPollMs, p.pollIntervalMs)) return true;
   }
   return false;
 }
 
 static void pollDueProviders() {
-  if (!wifiConnect(15000)) {
-    display.showStatus("WiFi", "Connecting to " + cfg.ssid + " ...", 0xFD20);
+  if (!serviceWifi()) {
+    if (!wifiStatusShown) {
+      display.showStatus("WiFi", "Connecting to " + cfg.ssid + " ...", 0xFD20);
+      wifiStatusShown = true;
+    }
     return;
   }
   for (int k = 0; k < nEnabled; k++) {
     Provider& p = providers[enabledIdx[k]];
-    if (p.lastPollMs == 0 || (millis() - p.lastPollMs) >= p.pollIntervalMs) pollProvider(enabledIdx[k]);
+    if (p.lastPollMs == 0 ||
+        RetryPolicy::elapsed(millis(), p.lastPollMs, p.pollIntervalMs)) {
+      pollProvider(enabledIdx[k]);
+    }
   }
   renderVisible();
 }
 
+#ifndef PIO_UNIT_TESTING
 void setup() {
   Serial.setRxBufferSize(4096);  // hold a full provisioning line (Codex JWT ~1KB)
   Serial.begin(115200);
@@ -151,7 +200,7 @@ void setup() {
 
   setupProviders();
   display.showStatus("Connecting", "Joining " + cfg.ssid + " ...", 0xCD9A);
-  wifiConnect(20000);
+  serviceWifi();
   TimeUtil::begin(cfg.tz);
   unsigned long t0 = millis();
   while (!TimeUtil::isSynced() && (millis() - t0) < 8000) delay(100);
@@ -186,8 +235,11 @@ void loop() {
   lastTop = top;
   lastBottom = bottom;
 
-  // polling (per-provider cadence + 429 backoff)
-  if (cfg.valid && anyPollDue()) pollDueProviders();
+  // WiFi reconnect and polling (per-provider cadence + 429 backoff)
+  if (cfg.valid) {
+    serviceWifi();
+    if (anyPollDue()) pollDueProviders();
+  }
 
   // auto-cycle pages every 20s when more than one provider is enabled
   if (nEnabled > 1 && (millis() - lastCycleMs) >= PAGE_CYCLE_MS) {
@@ -201,3 +253,4 @@ void loop() {
 
   delay(30);
 }
+#endif

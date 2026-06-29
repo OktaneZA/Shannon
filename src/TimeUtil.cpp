@@ -3,6 +3,7 @@
 #include <time.h>
 
 #include "Config.h"
+#include "Iso8601.h"
 
 namespace TimeUtil {
 
@@ -17,37 +18,15 @@ bool isSynced() {
 }
 
 time_t parseIso8601Utc(const char* iso) {
-  if (!iso || !*iso) return 0;
-  int y, mo, d, h, mi, s;
-  // Accept "YYYY-MM-DDTHH:MM:SS" with optional fraction/zone we ignore.
-  if (sscanf(iso, "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &s) != 6) return 0;
-
-  struct tm tmv = {};
-  tmv.tm_year = y - 1900;
-  tmv.tm_mon = mo - 1;
-  tmv.tm_mday = d;
-  tmv.tm_hour = h;
-  tmv.tm_min = mi;
-  tmv.tm_sec = s;
-
-  // The timestamp is UTC; convert with the UTC-based timegm equivalent.
-  // newlib lacks timegm(), so compute via the TZ trick.
-  char* oldtz = getenv("TZ");
-  String saved = oldtz ? String(oldtz) : String();
-  setenv("TZ", "UTC0", 1);
-  tzset();
-  time_t result = mktime(&tmv);
-  if (saved.length()) {
-    setenv("TZ", saved.c_str(), 1);
-  } else {
-    setenv("TZ", DEFAULT_TZ, 1);
-  }
-  tzset();
-  return result;
+  int64_t epoch = 0;
+  return Iso8601::parseUtc(iso, epoch) ? static_cast<time_t>(epoch) : 0;
 }
 
 String formatCountdown(time_t target) {
-  time_t now = time(nullptr);
+  return formatCountdownFrom(target, time(nullptr));
+}
+
+String formatCountdownFrom(time_t target, time_t now) {
   long diff = (long)(target - now);
   if (target == 0) return "—";
   if (diff <= 0) return "now";

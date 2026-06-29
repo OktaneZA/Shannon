@@ -54,6 +54,10 @@ static FetchStatus fetchClaude(Provider& p) {
   int code = httpGet(USAGE_HOST, USAGE_PATH, headers, 4, body);
   if (code != 200) return statusFromCode(code);
 
+  return parseClaudePayload(body, p);
+}
+
+FetchStatus parseClaudePayload(const String& body, Provider& p) {
   JsonDocument doc;
   if (deserializeJson(doc, body)) return FetchStatus::ParseError;
 
@@ -91,6 +95,10 @@ static FetchStatus fetchCodex(Provider& p) {
   int code = httpGet(CODEX_HOST, CODEX_PATH, headers, 4, body);
   if (code != 200) return statusFromCode(code);
 
+  return parseCodexPayload(body, p);
+}
+
+FetchStatus parseCodexPayload(const String& body, Provider& p) {
   JsonDocument doc;
   if (deserializeJson(doc, body)) return FetchStatus::ParseError;
 
