@@ -2,8 +2,7 @@
 
 > *My little desk oracle named Shannon.*
 
-<!-- Device photo: save the picture of the running unit as docs/device.jpg -->
-![Shannon showing live Claude usage on a LilyGo T-Display-S3](docs/device.jpg)
+![Shannon showing live Claude usage on a LilyGo T-Display-S3](docs/ShannonESP32.jpg)
 
 **Hardware:** LilyGo T-Display-S3 - buy at [lilygo.cc](https://lilygo.cc/products/t-display-s3) or [Alibaba](https://www.alibaba.com/product-detail/LILYGO-TTGO-T-Display-S3-with_1600761334050.html)
 
