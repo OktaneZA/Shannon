@@ -1,31 +1,31 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Installer for Shannon, the ESP32 Claude usage monitor.
+  Installer for Shannon, the ESP32 Claude + Codex usage monitor.
 
-  Steps:
-    1. Obtain an OAuth token (from ~/.claude/.credentials.json, or pasted from
-       `claude setup-token`).
-    2. Validate it against https://api.anthropic.com/api/oauth/usage and show
-       your current session / weekly numbers (confirms the endpoint works).
-    3. Prompt for WiFi SSID / password (+ optional timezone).
-    4. Build & flash the firmware with PlatformIO (skip with -SkipFlash).
-    5. Push WiFi + token to the board over USB serial into NVS.
+  Discovers whichever providers are logged in on this PC, validates them, flashes
+  the firmware, and provisions WiFi + tokens to the board over USB serial (NVS).
+    - Claude: token from ~/.claude/.credentials.json (or `claude setup-token`).
+    - Codex:  token + account from ~/.codex/auth.json (ChatGPT plan login).
 
 .EXAMPLE
-  ./installer/install.ps1                        # full install: validate, flash, provision
-  ./installer/install.ps1 -Refresh               # token-only refresh (keeps WiFi, no flash)
-  ./installer/install.ps1 -SkipFlash             # re-provision WiFi + token without flashing
+  ./installer/install.ps1                 # full install: discover, validate, flash, provision
+  ./installer/install.ps1 -Refresh        # token-only refresh of BOTH providers (no flash)
+  ./installer/install.ps1 -NoCodex        # Claude only
+  ./installer/install.ps1 -CodexHome "$HOME\.codex-shannon"   # use a dedicated Codex login
   ./installer/install.ps1 -Port COM7 -Tz "AEST-10AEDT,M10.1.0,M4.1.0/3"
 #>
 [CmdletBinding()]
 param(
   [string]$Port,
-  [string]$Token,
+  [string]$Token,                                   # Claude token override
+  [string]$CodexHome = (Join-Path $env:USERPROFILE ".codex"),
   [string]$Tz = "UTC0",
   [switch]$SkipFlash,
   [switch]$SkipValidate,
-  [switch]$Refresh        # token-only update: keep existing WiFi/tz, no flash
+  [switch]$Refresh,                                 # token-only update, no flash
+  [switch]$NoClaude,
+  [switch]$NoCodex
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,11 +37,11 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 function Write-Step($n, $msg) { Write-Host "`n[$n] $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)       { Write-Host "    $msg" -ForegroundColor Green }
 function Write-Warn2($msg)    { Write-Host "    $msg" -ForegroundColor Yellow }
+function Prefix($s) { if ($s) { $s.Substring(0, [Math]::Min(14, $s.Length)) + "..." } else { "" } }
 
 # --- recursively find an access-token-like property in a parsed JSON object ---
 function Find-AccessToken($obj) {
-  if ($null -eq $obj) { return $null }
-  if ($obj -is [string]) { return $null }
+  if ($null -eq $obj -or $obj -is [string]) { return $null }
   foreach ($p in $obj.PSObject.Properties) {
     $name = $p.Name.ToLower()
     if (($name -eq "accesstoken" -or ($name -like "*access*" -and $name -like "*token*")) -and $p.Value -is [string] -and $p.Value) {
@@ -57,7 +57,30 @@ function Find-AccessToken($obj) {
   return $null
 }
 
-# --- derive a POSIX TZ string from the Windows PC's current timezone ---
+# --- decode the chatgpt_account_id claim from a Codex id_token JWT ---
+function Get-CodexAccountIdFromJwt([string]$jwt) {
+  try {
+    $p = $jwt.Split('.')[1].Replace('-', '+').Replace('_', '/')
+    switch ($p.Length % 4) { 2 { $p += '==' } 3 { $p += '=' } }
+    $claims = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p)) | ConvertFrom-Json
+    return $claims.'https://api.openai.com/auth'.chatgpt_account_id
+  } catch { return $null }
+}
+
+# --- read Codex token + account from auth.json ---
+function Get-CodexCreds([string]$codexHome) {
+  $authPath = Join-Path $codexHome "auth.json"
+  if (-not (Test-Path $authPath)) { return $null }
+  try {
+    $toks = (Get-Content $authPath -Raw | ConvertFrom-Json).tokens
+    if (-not $toks -or -not $toks.access_token) { return $null }
+    $acct = $toks.account_id
+    if (-not $acct -and $toks.id_token) { $acct = Get-CodexAccountIdFromJwt $toks.id_token }
+    return @{ token = $toks.access_token; account = $acct }
+  } catch { Write-Warn2 "Could not parse $authPath : $_"; return $null }
+}
+
+# --- POSIX TZ from the Windows timezone ---
 function Convert-ToPosixTz {
   try {
     $tz = [System.TimeZoneInfo]::Local
@@ -69,29 +92,22 @@ function Convert-ToPosixTz {
     }
     $std = "STD" + (Format-Offset $baseWest)
     if (-not $tz.SupportsDaylightSavingTime) { return $std }
-
     $now = Get-Date
     $rules = $tz.GetAdjustmentRules()
     $rule = $rules | Where-Object { $_.DateStart -le $now -and $_.DateEnd -ge $now } | Select-Object -First 1
     if (-not $rule) { $rule = $rules | Select-Object -Last 1 }
     if (-not $rule) { return $std }
-
     $ds = $rule.DaylightTransitionStart; $de = $rule.DaylightTransitionEnd
-    if ($ds.IsFixedDateRule -or $de.IsFixedDateRule) { return $std }  # uncommon; skip DST
-
+    if ($ds.IsFixedDateRule -or $de.IsFixedDateRule) { return $std }
     $dstWest = $baseWest - $rule.DaylightDelta.TotalHours
     function Get-RuleStr($t) {
-      $time = if ($t.TimeOfDay.Minute -eq 0) { "$($t.TimeOfDay.Hour)" }
-              else { ("{0}:{1:D2}" -f $t.TimeOfDay.Hour, $t.TimeOfDay.Minute) }
+      $time = if ($t.TimeOfDay.Minute -eq 0) { "$($t.TimeOfDay.Hour)" } else { ("{0}:{1:D2}" -f $t.TimeOfDay.Hour, $t.TimeOfDay.Minute) }
       return ("M{0}.{1}.{2}/{3}" -f $t.Month, $t.Week, [int]$t.DayOfWeek, $time)
     }
     return $std + "DST" + (Format-Offset $dstWest) + "," + (Get-RuleStr $ds) + "," + (Get-RuleStr $de)
-  } catch {
-    return "UTC0"
-  }
+  } catch { return "UTC0" }
 }
 
-# --- find the COM port of a connected Espressif device (USB VID 303A) ---
 function Find-EspPort {
   try {
     $m = Get-CimInstance -ClassName Win32_PnPEntity -ErrorAction Stop |
@@ -102,77 +118,84 @@ function Find-EspPort {
   return $null
 }
 
-# ============================================================ 1. token
-Write-Step 1 "Obtaining OAuth token"
-if (-not $Token) {
+# ============================================================ 1. discover providers
+Write-Step 1 "Discovering providers"
+
+# Claude
+if (-not $NoClaude -and -not $Token) {
   $credPath = Join-Path $env:USERPROFILE ".claude\.credentials.json"
   if (Test-Path $credPath) {
-    try {
-      $cred = Get-Content $credPath -Raw | ConvertFrom-Json
-      $Token = Find-AccessToken $cred
-    } catch { Write-Warn2 "Could not parse $credPath : $_" }
-  }
-  if ($Token) {
-    Write-Ok "Read token from ~/.claude/.credentials.json (prefix: $($Token.Substring(0,[Math]::Min(14,$Token.Length)))...)"
-  } else {
-    Write-Warn2 "No token found in ~/.claude/.credentials.json."
-    Write-Host  "    Run 'claude setup-token' in another terminal (mints a long-lived token)," -ForegroundColor Yellow
-    Write-Host  "    then paste it here." -ForegroundColor Yellow
-    $sec = Read-Host "    Paste OAuth token (sk-ant-oat01-... or sk-ant-sid-...)" -AsSecureString
-    $Token = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-               [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+    try { $Token = Find-AccessToken (Get-Content $credPath -Raw | ConvertFrom-Json) }
+    catch { Write-Warn2 "Could not parse $credPath : $_" }
   }
 }
-if (-not $Token) { throw "No token available; aborting." }
+if ($NoClaude) { $Token = $null }
+if ($Token) { Write-Ok "Claude: token found ($(Prefix $Token))" }
+elseif (-not $NoClaude) { Write-Warn2 "Claude: no token in ~/.claude/.credentials.json (run 'claude setup-token' to add later)" }
+
+# Codex
+$codexToken = $null; $codexAccount = $null
+if (-not $NoCodex) {
+  $cx = Get-CodexCreds $CodexHome
+  if ($cx) { $codexToken = $cx.token; $codexAccount = $cx.account }
+}
+if ($codexToken) { Write-Ok "Codex:  token found ($(Prefix $codexToken)), account $codexAccount" }
+elseif (-not $NoCodex) { Write-Warn2 "Codex:  no token in $CodexHome\auth.json (run 'codex login' to add later)" }
+
+if (-not $Token -and -not $codexToken) {
+  if ($Refresh) { throw "No provider tokens found to refresh." }
+  Write-Warn2 "No provider tokens found automatically."
+  $sec = Read-Host "    Paste a Claude OAuth token (or Enter to abort)" -AsSecureString
+  $Token = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+  if (-not $Token) { throw "No tokens; aborting." }
+}
 
 # ============================================================ 2. validate
 if (-not $SkipValidate) {
-  Write-Step 2 "Validating token against the usage endpoint"
-  $headers = @{
-    "Authorization"  = "Bearer $Token"
-    "anthropic-beta" = "oauth-2025-04-20"
-    "accept"         = "*/*"
+  Write-Step 2 "Validating tokens against the usage endpoints"
+  function Pct($b) { if ($b -and $null -ne $b.utilization) { "{0:N0}%" -f $b.utilization } else { "n/a" } }
+  function PctI($b) { if ($b -and $null -ne $b.used_percent) { "$($b.used_percent)%" } else { "n/a" } }
+
+  if ($Token) {
+    try {
+      $resp = Invoke-RestMethod -Uri "https://api.anthropic.com/api/oauth/usage" `
+        -Headers @{ "Authorization" = "Bearer $Token"; "anthropic-beta" = "oauth-2025-04-20"; "accept" = "*/*" } `
+        -UserAgent "claude-code/1.0.0" -TimeoutSec 20
+      Write-Ok ("Claude  session : {0}   weekly: {1}   sonnet: {2}" -f (Pct $resp.five_hour), (Pct $resp.seven_day), (Pct $resp.seven_day_sonnet))
+    } catch { Write-Warn2 "Claude validation failed: $($_.Exception.Message)" }
   }
-  try {
-    $resp = Invoke-RestMethod -Uri "https://api.anthropic.com/api/oauth/usage" `
-              -Headers $headers -UserAgent "claude-code/1.0.0" -TimeoutSec 20
-    function Pct($b) { if ($b -and $null -ne $b.utilization) { "{0:N0}%" -f $b.utilization } else { "n/a" } }
-    Write-Ok ("Current session : {0}  (resets {1})" -f (Pct $resp.five_hour),        ($resp.five_hour.resets_at))
-    Write-Ok ("Weekly all      : {0}  (resets {1})" -f (Pct $resp.seven_day),        ($resp.seven_day.resets_at))
-    Write-Ok ("Weekly sonnet   : {0}  (resets {1})" -f (Pct $resp.seven_day_sonnet), ($resp.seven_day_sonnet.resets_at))
-    if ($resp.PSObject.Properties.Name -contains "seven_day_opus" -and $resp.seven_day_opus) {
-      Write-Ok ("Weekly opus     : {0}" -f (Pct $resp.seven_day_opus))
-    }
-  } catch {
-    Write-Warn2 "Validation failed: $($_.Exception.Message)"
-    $c = Read-Host "    Continue anyway? (y/N)"
-    if ($c -ne "y") { throw "Aborted after validation failure." }
+  if ($codexToken) {
+    try {
+      $cr = Invoke-RestMethod -Uri "https://chatgpt.com/backend-api/wham/usage" `
+        -Headers @{ "Authorization" = "Bearer $codexToken"; "ChatGPT-Account-Id" = $codexAccount; "accept" = "*/*" } `
+        -UserAgent "codex-cli/1.0.0" -TimeoutSec 20
+      Write-Ok ("Codex   plan: {0}   5h: {1}   weekly: {2}" -f $cr.plan_type, (PctI $cr.rate_limit.primary_window), (PctI $cr.rate_limit.secondary_window))
+    } catch { Write-Warn2 "Codex validation failed: $($_.Exception.Message)" }
   }
 }
 
 # ============================================================ 3. wifi
 if ($Refresh) {
-  Write-Step 3 "Refresh mode: keeping existing WiFi, updating token only"
+  Write-Step 3 "Refresh mode: keeping existing WiFi, updating token(s) only"
 }
 else {
-Write-Step 3 "WiFi configuration"
-$ssid = Read-Host "    WiFi SSID (2.4GHz)"
-$passSec = Read-Host "    WiFi password" -AsSecureString
-$pass = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
-          [Runtime.InteropServices.Marshal]::SecureStringToBSTR($passSec))
-if (-not $PSBoundParameters.ContainsKey('Tz')) {
-  $Tz = Convert-ToPosixTz
-  Write-Ok ("Timezone (auto from Windows '{0}'): {1}" -f ([System.TimeZoneInfo]::Local.Id), $Tz)
-  $tzIn = Read-Host "    Press Enter to accept, or type a POSIX TZ to override"
-  if ($tzIn) { $Tz = $tzIn }
-} else {
-  Write-Ok "Timezone (from -Tz): $Tz"
+  Write-Step 3 "WiFi configuration"
+  $ssid = Read-Host "    WiFi SSID (2.4GHz)"
+  $passSec = Read-Host "    WiFi password" -AsSecureString
+  $pass = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($passSec))
+  if (-not $PSBoundParameters.ContainsKey('Tz')) {
+    $Tz = Convert-ToPosixTz
+    Write-Ok ("Timezone (auto from Windows '{0}'): {1}" -f ([System.TimeZoneInfo]::Local.Id), $Tz)
+    $tzIn = Read-Host "    Press Enter to accept, or type a POSIX TZ to override"
+    if ($tzIn) { $Tz = $tzIn }
+  } else {
+    Write-Ok "Timezone (from -Tz): $Tz"
+  }
 }
-}  # end: not -Refresh
 
 # ============================================================ 4. flash
 function Get-Pio {
-  foreach ($c in @("pio","platformio")) {
+  foreach ($c in @("pio", "platformio")) {
     $cmd = Get-Command $c -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
   }
@@ -184,14 +207,14 @@ function Get-Pio {
 if (-not $SkipFlash) {
   Write-Step 4 "Building & flashing firmware (PlatformIO)"
   $pio = Get-Pio
-  if (-not $pio) { throw "PlatformIO CLI (pio) not found. Install it, or use VS Code PlatformIO, then re-run with -SkipFlash after flashing." }
+  if (-not $pio) { throw "PlatformIO CLI (pio) not found. Install it, or use VS Code PlatformIO, then re-run with -SkipFlash." }
   Push-Location $ProjectRoot
   try {
     & $pio run -t upload
     if ($LASTEXITCODE -ne 0) { throw "pio upload failed (exit $LASTEXITCODE)." }
     Write-Ok "Flashed."
   } finally { Pop-Location }
-  Start-Sleep -Seconds 3   # let the board re-enumerate its USB CDC port
+  Start-Sleep -Seconds 3
 } else {
   Write-Step 4 "Skipping flash (-SkipFlash)"
 }
@@ -213,18 +236,16 @@ if (-not $Port) {
   }
 }
 
-# Build one-line JSON config (token stays local - never printed).
-# Refresh = token only (the device keeps its stored WiFi/tz and merges this in).
-if ($Refresh) {
-  $cfg = [ordered]@{ token = $Token }
-  if ($PSBoundParameters.ContainsKey('Tz')) { $cfg.tz = $Tz }
-} else {
-  $cfg = [ordered]@{ ssid = $ssid; pass = $pass; token = $Token; tz = $Tz }
-}
+# Build one-line JSON config (tokens stay local - never printed).
+$cfg = [ordered]@{}
+if (-not $Refresh) { $cfg.ssid = $ssid; $cfg.pass = $pass }
+if ($Token)       { $cfg.token = $Token }
+if ($codexToken)  { $cfg.codex_token = $codexToken; $cfg.codex_account = $codexAccount }
+if (-not $Refresh -or $PSBoundParameters.ContainsKey('Tz')) { $cfg.tz = $Tz }
 $json = ($cfg | ConvertTo-Json -Compress)
 
 function Resolve-Port([string]$preferred) {
-  $esp = Find-EspPort                       # re-find by VID in case the COM number changed
+  $esp = Find-EspPort
   if ($esp) { return $esp }
   $names = @([System.IO.Ports.SerialPort]::GetPortNames())
   if ($names -contains $preferred) { return $preferred }
@@ -246,12 +267,11 @@ for ($attempt = 1; $attempt -le 6 -and -not $done; $attempt++) {
   $sp = $null
   try {
     $sp = Open-DevPort $cur
-    Start-Sleep -Milliseconds 2500   # allow reboot + USB re-enumeration to settle
-    # Drain any banner lines (the board reads serial continuously while waiting).
+    Start-Sleep -Milliseconds 2500
     $d = (Get-Date).AddSeconds(3)
     while ((Get-Date) -lt $d) { try { $l = $sp.ReadLine(); if ($l) { Write-Host "    dev> $l" -ForegroundColor DarkGray } } catch [TimeoutException] { } }
 
-    $sp.WriteLine($json)   # send config regardless of whether we saw PROVISION_READY
+    $sp.WriteLine($json)
 
     $d = (Get-Date).AddSeconds(8)
     while ((Get-Date) -lt $d -and -not $done) {

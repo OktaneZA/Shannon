@@ -4,9 +4,11 @@
 struct DeviceConfig {
   String ssid;
   String pass;
-  String token;  // OAuth access token (sk-ant-oat01-...)
-  String tz;     // POSIX TZ string (optional)
-  bool   valid = false;
+  String token;         // Claude OAuth access token (sk-ant-oat01-...)
+  String codexToken;    // Codex (ChatGPT) access token (JWT)
+  String codexAccount;  // Codex ChatGPT-Account-Id
+  String tz;            // POSIX TZ string (optional)
+  bool   valid = false; // ssid + at least one provider token present
 };
 
 namespace Provisioning {

@@ -2,11 +2,20 @@
 // they are provisioned at install time over serial and stored in NVS.
 #pragma once
 
-// ---- Usage endpoint (undocumented; mirrors OktaneZA/ClaudeCodeUsage) ----
+// ---- Claude usage endpoint (undocumented; mirrors OktaneZA/ClaudeCodeUsage) ----
 #define USAGE_HOST   "api.anthropic.com"
 #define USAGE_PATH   "/api/oauth/usage"
 #define USAGE_BETA   "oauth-2025-04-20"          // anthropic-beta header
 #define USAGE_UA     "claude-code/1.0.0"          // User-Agent (429 safeguard)
+#define PLAN_CLAUDE_DEFAULT "MAX"                 // Claude API doesn't return a plan label
+
+// ---- Codex usage endpoint (undocumented; from openai/codex source) ----
+#define CODEX_HOST   "chatgpt.com"
+#define CODEX_PATH   "/backend-api/wham/usage"
+#define CODEX_UA     "codex-cli/1.0.0"
+
+// ---- Multi-provider page cycling ----
+#define PAGE_CYCLE_MS 20000UL                     // cycle providers every 20s when >1
 
 // ---- Polling ----
 #define POLL_INTERVAL_MS      300000UL            // 5 min normal cadence

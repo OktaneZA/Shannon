@@ -77,7 +77,7 @@ void Display::showStatus(const String& title, const String& msg, uint16_t accent
   }
 }
 
-void Display::drawRow(int y, const char* label, const UsageBucket& b, bool weekly) {
+void Display::drawRow(int y, const UsageRow& r) {
   const int x = 8;
   const int W = lcd.width();
   const int wbar = W - 16;
@@ -86,21 +86,21 @@ void Display::drawRow(int y, const char* label, const UsageBucket& b, bool weekl
   lcd.setFont(&fonts::FreeSans9pt7b);
   lcd.setTextDatum(lgfx::textdatum::top_left);
   lcd.setTextColor(COL_ACCENT, COL_BG);
-  lcd.drawString(label, x, y);
+  lcd.drawString(r.label, x, y);
 
-  float pct = b.present ? b.utilization : 0.0f;
+  float pct = r.present ? r.utilization : 0.0f;
   uint16_t c = colorFor(pct);
   char pbuf[8];
   snprintf(pbuf, sizeof(pbuf), "%d%%", (int)lroundf(pct));
   lcd.setFont(&fonts::FreeSansBold12pt7b);
-  lcd.setTextColor(b.present ? c : COL_DIM, COL_BG);
+  lcd.setTextColor(r.present ? c : COL_DIM, COL_BG);
   lcd.setTextDatum(lgfx::textdatum::top_right);
-  lcd.drawString(b.present ? pbuf : "—", W - 8, y - 3);
+  lcd.drawString(r.present ? pbuf : "—", W - 8, y - 3);
 
   // Progress bar
   int by = y + 16;
   lcd.fillRoundRect(x, by, wbar, 8, 3, COL_TRACK);
-  if (b.present) {
+  if (r.present) {
     int fill = (int)(wbar * (pct / 100.0f));
     if (fill < 0) fill = 0;
     if (fill > wbar) fill = wbar;
@@ -109,13 +109,13 @@ void Display::drawRow(int y, const char* label, const UsageBucket& b, bool weekl
 
   // Reset line
   String reset;
-  if (!b.present || b.resetsAt == 0) {
+  if (!r.present || r.resetsAt == 0) {
     reset = "Reset —";
-  } else if (weekly) {
-    reset = "Resets " + TimeUtil::formatLocalDayTime(b.resetsAt) +
-            " (" + TimeUtil::formatCountdown(b.resetsAt) + ")";
+  } else if (r.weekly) {
+    reset = "Resets " + TimeUtil::formatLocalDayTime(r.resetsAt) +
+            " (" + TimeUtil::formatCountdown(r.resetsAt) + ")";
   } else {
-    reset = "Resets in " + TimeUtil::formatCountdown(b.resetsAt);
+    reset = "Resets in " + TimeUtil::formatCountdown(r.resetsAt);
   }
   lcd.setFont(&fonts::Font2);
   lcd.setTextColor(COL_DIM, COL_BG);
@@ -123,30 +123,27 @@ void Display::drawRow(int y, const char* label, const UsageBucket& b, bool weekl
   lcd.drawString(reset, x, by + 11);
 }
 
-void Display::renderUsage(const UsageData& u, bool stale, const String& footerRight) {
+void Display::renderProvider(const Provider& p, bool stale, const String& footerRight) {
   const int W = lcd.width();
   lcd.fillScreen(COL_BG);
 
-  // Header
+  // Header: provider name (left) + plan (right)
   lcd.setFont(&fonts::FreeSans9pt7b);
   lcd.setTextDatum(lgfx::textdatum::top_left);
   lcd.setTextColor(COL_TEXT, COL_BG);
-  lcd.drawString("Shannon", 8, 2);
+  lcd.drawString(p.name, 8, 2);
   lcd.setTextDatum(lgfx::textdatum::top_right);
   lcd.setTextColor(COL_ACCENT, COL_BG);
-  lcd.drawString("MAX", W - 8, 2);
+  lcd.drawString(p.plan.length() ? p.plan.c_str() : "", W - 8, 2);
   lcd.drawFastHLine(8, 18, W - 16, COL_TRACK);
 
-  // Rows (compact for 170px height)
-  int y = 20;
-  drawRow(y, "CURRENT SESSION", u.fiveHour, /*weekly=*/false);
-  y += 44;
-  drawRow(y, "WEEKLY - ALL MODELS", u.sevenDay, /*weekly=*/true);
-  y += 44;
-  if (u.sevenDaySonnet.present || !u.sevenDayOpus.present) {
-    drawRow(y, "WEEKLY - SONNET", u.sevenDaySonnet, /*weekly=*/true);
-  } else {
-    drawRow(y, "WEEKLY - OPUS", u.sevenDayOpus, /*weekly=*/true);
+  // Rows — spaced to fill the height whether there are 2 or 3.
+  int n = p.rowCount > 0 ? p.rowCount : 1;
+  int step = (n >= 3) ? 44 : 62;
+  int y = 22;
+  for (int i = 0; i < p.rowCount; i++) {
+    drawRow(y, p.rows[i]);
+    y += step;
   }
 
   // Footer
@@ -155,7 +152,7 @@ void Display::renderUsage(const UsageData& u, bool stale, const String& footerRi
   lcd.setFont(&fonts::Font2);
   lcd.setTextDatum(lgfx::textdatum::top_left);
   lcd.setTextColor(stale ? COL_AMBER : COL_DIM, COL_BG);
-  String upd = "Updated " + TimeUtil::formatLocalClock(u.fetchedAt);
+  String upd = "Updated " + TimeUtil::formatLocalClock(p.fetchedAt);
   if (stale) upd += " (stale)";
   lcd.drawString(upd, 8, fy);
   lcd.setTextDatum(lgfx::textdatum::top_right);

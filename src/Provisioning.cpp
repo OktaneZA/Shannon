@@ -14,9 +14,12 @@ DeviceConfig load() {
   cfg.ssid = p.getString("ssid", "");
   cfg.pass = p.getString("pass", "");
   cfg.token = p.getString("token", "");
+  cfg.codexToken = p.getString("x_tok", "");
+  cfg.codexAccount = p.getString("x_acct", "");
   cfg.tz = p.getString("tz", DEFAULT_TZ);
   p.end();
-  cfg.valid = cfg.ssid.length() > 0 && cfg.token.length() > 0;
+  cfg.valid = cfg.ssid.length() > 0 &&
+              (cfg.token.length() > 0 || cfg.codexToken.length() > 0);
   return cfg;
 }
 
@@ -26,6 +29,8 @@ bool save(const DeviceConfig& cfg) {
   p.putString("ssid", cfg.ssid);
   p.putString("pass", cfg.pass);
   p.putString("token", cfg.token);
+  p.putString("x_tok", cfg.codexToken);
+  p.putString("x_acct", cfg.codexAccount);
   p.putString("tz", cfg.tz.length() ? cfg.tz : String(DEFAULT_TZ));
   p.end();
   return true;
@@ -49,14 +54,17 @@ static bool tryParseAndSave(const String& line) {
     Serial.println(err.c_str());
     return false;
   }
-  // Merge onto existing config so a token-only line (refresh) keeps WiFi/tz.
+  // Merge onto existing config so a token-only line (refresh) keeps WiFi/tz
+  // and the other provider's token.
   DeviceConfig cfg = load();
-  if (!doc["ssid"].isNull())  cfg.ssid = doc["ssid"].as<const char*>();
-  if (!doc["pass"].isNull())  cfg.pass = doc["pass"].as<const char*>();
-  if (!doc["token"].isNull()) cfg.token = doc["token"].as<const char*>();
-  if (!doc["tz"].isNull())    cfg.tz = doc["tz"].as<const char*>();
-  if (cfg.tz.isEmpty())       cfg.tz = DEFAULT_TZ;
-  if (cfg.ssid.isEmpty() || cfg.token.isEmpty()) {
+  if (!doc["ssid"].isNull())          cfg.ssid = doc["ssid"].as<const char*>();
+  if (!doc["pass"].isNull())          cfg.pass = doc["pass"].as<const char*>();
+  if (!doc["token"].isNull())         cfg.token = doc["token"].as<const char*>();
+  if (!doc["codex_token"].isNull())   cfg.codexToken = doc["codex_token"].as<const char*>();
+  if (!doc["codex_account"].isNull()) cfg.codexAccount = doc["codex_account"].as<const char*>();
+  if (!doc["tz"].isNull())            cfg.tz = doc["tz"].as<const char*>();
+  if (cfg.tz.isEmpty())               cfg.tz = DEFAULT_TZ;
+  if (cfg.ssid.isEmpty() || (cfg.token.isEmpty() && cfg.codexToken.isEmpty())) {
     Serial.println("PROVISION_ERR missing_fields");
     return false;
   }

@@ -8,14 +8,15 @@
 
 Shannon is an always-on desk display of your **Claude Pro/Max usage limits** on
 a [LilyGo T-Display-S3](https://lilygo.cc/products/t-display-s3) (ESP32-S3, 1.9"
-170×320 LCD). It mirrors your Claude Pro/Max usage limits:
+170×320 LCD). It shows whichever providers are logged in on your PC and, when
+both are present, auto-cycles between them every 20 seconds; each page is
+labelled with the provider and plan.
 
-- **Current session** (5-hour rolling) — % used + reset countdown
-- **Weekly – all models** (7-day) — % used + reset day/time
-- **Weekly – Sonnet** (and Opus if your account exposes it)
+- **Claude** (Pro/Max): current session (5-hour) + weekly (all models) + weekly Sonnet
+- **Codex** (ChatGPT Plus/Pro): current session (5-hour) + weekly
 
 ```
- Usage Monitor             MAX
+ Claude                    MAX
  CURRENT SESSION            4%
  [##..............]
  Resets in 4h 47m
@@ -27,6 +28,9 @@ a [LilyGo T-Display-S3](https://lilygo.cc/products/t-display-s3) (ESP32-S3, 1.9"
  Resets Thu 4:59 AM (2d 8h)
  Updated 20:12:49   next: 3m
 ```
+
+When Codex is also configured, a second page (header **Codex / PLUS**, a 5-hour
+row and a weekly row) cycles in every 20 seconds.
 
 ## How it gets the data
 
@@ -47,6 +51,20 @@ Response: `five_hour`, `seven_day`, `seven_day_sonnet` (+ optional
 
 > ⚠️ This is reverse-engineered and may change or break without notice.
 
+For **Codex**, Shannon calls the endpoint the Codex CLI itself polls (from the
+`openai/codex` source):
+
+```
+GET https://chatgpt.com/backend-api/wham/usage
+Authorization: Bearer <access_token>     # from ~/.codex/auth.json
+ChatGPT-Account-Id: <account_id>
+User-Agent: codex-cli/<version>
+```
+
+Response: `plan_type` plus `rate_limit.primary_window` (5-hour) and
+`secondary_window` (weekly), each `{ used_percent, reset_at }`. Same caveat — both
+endpoints are reverse-engineered and may change without notice.
+
 ## Requirements (on your PC)
 
 - **Hardware:** a LilyGo T-Display-S3 and a USB-C **data** cable (charge-only
@@ -66,6 +84,8 @@ Response: `five_hour`, `seven_day`, `seven_day_sonnet` (+ optional
 - **Claude Pro or Max** subscription with a Claude login on this machine (so
   `~/.claude/.credentials.json` exists) — or run `claude setup-token` to mint a
   token you paste in.
+- **ChatGPT Plus/Pro with Codex** (optional) — the Codex CLI logged in so
+  `~/.codex/auth.json` exists. Adds a second, auto-cycling provider page.
 - **USB driver:** none needed on Windows 11 — the board enumerates as a COM port
   via the built-in driver (no CP210x/CH340 driver required; this board uses the
   ESP32-S3 native USB).
@@ -82,15 +102,19 @@ powershell -ExecutionPolicy Bypass -File .\installer\install.ps1
 
 The installer will:
 
-1. Read your OAuth token from `~/.claude/.credentials.json` (or prompt you to
-   paste one from `claude setup-token`).
-2. **Validate** it against the usage endpoint and print your current numbers.
+1. Discover whichever providers are logged in — Claude
+   (`~/.claude/.credentials.json`) and/or Codex (`~/.codex/auth.json`).
+2. **Validate** each token against its usage endpoint and print your numbers.
 3. Ask for your WiFi SSID / password (2.4 GHz) and optional timezone.
 4. Build & flash the firmware (`pio run -t upload`).
-5. Push WiFi + token to the board over USB into NVS.
+5. Push WiFi + token(s) to the board over USB into NVS.
 
-The token is sent only over the local USB serial link and stored in the
-device's NVS — it is never written to the firmware binary or to git.
+Flags: `-NoCodex` / `-NoClaude` to scope to one provider; `-CodexHome <path>` to
+read a dedicated Codex login (a separate `codex login` so on-device use never
+rotates your main CLI's token).
+
+Tokens are sent only over the local USB serial link and stored in the device's
+NVS — never written to the firmware binary or to git.
 
 ### Refresh the token later (no reflash)
 
@@ -98,9 +122,10 @@ device's NVS — it is never written to the firmware binary or to git.
 ./installer/install.ps1 -Refresh
 ```
 
-Token-only update: it auto-detects the port, re-reads your token, and pushes
-just the token to the board (keeping the stored WiFi/timezone). The board has a
-short listen-window at boot, so it picks up the new token and restarts.
+Token-only update for **both** providers: it auto-detects the port, re-reads the
+Claude and Codex tokens, and pushes just the tokens to the board (keeping the
+stored WiFi/timezone). The board has a short listen-window at boot, so it picks
+up the new tokens and restarts.
 
 (`-SkipFlash` without `-Refresh` re-provisions WiFi **and** token, re-prompting
 for the WiFi password.)
@@ -117,7 +142,8 @@ Default is UTC.
 
 ## Buttons
 
-- **Top (GPIO14):** force an immediate refresh.
+- **Top (GPIO14):** flip to the next provider (when both are configured) and
+  force an immediate refresh.
 - **Bottom / BOOT (GPIO0):** short press = dim/brighten; long press (>2 s) =
   re-enter provisioning; **hold at power-up** = re-provision.
 
