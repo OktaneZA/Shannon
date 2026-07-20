@@ -149,10 +149,25 @@ Default is UTC.
 
 ## Token lifecycle & security notes
 
-- The Claude access token expires ~hourly and its refresh token **rotates**.
-  Using the device with that shared token would fight your existing login, so
-  prefer a **dedicated** token from `claude setup-token` (≈1-year). If the
-  device shows "Re-auth needed", re-run the installer with `-Refresh`.
+- The Claude CLI login token in `~/.claude/.credentials.json` expires in **~8
+  hours**, and its refresh token **rotates**. The installer sends only the
+  *access* token — the refresh token never reaches the board — so the device
+  holds a static copy it cannot renew, and shows **RE-AUTH** once it lapses.
+  Running the device off a plain USB charger makes this obvious: with no PC to
+  re-run the installer, Claude dies within a day while Codex (~10-day token)
+  keeps working.
+- **`claude setup-token` does NOT work for this device.** Its ≈1-year token is
+  scoped for inference (`CLAUDE_CODE_OAUTH_TOKEN`); the usage endpoint rejects
+  it with **403 Forbidden**, so the device shows a permanent RE-AUTH. Verified
+  2026-07-20 — the installer's validation step fails before the board is even
+  reached. Only the short-lived CLI login token is accepted.
+- There is therefore **no long-lived Claude option today**. The practical
+  choices are to re-run `-Refresh` when it lapses, or to teach the firmware the
+  OAuth refresh flow using a **dedicated** Claude login (a separate
+  `CLAUDE_CONFIG_DIR`, mirroring what `-CodexHome` does for Codex) so the
+  rotating refresh token never fights your main CLI session.
+- The Codex token (`~/.codex/auth.json`) is a JWT lasting **~10 days**, so it
+  needs re-provisioning roughly weekly unless you use `-CodexHome`.
 - The token lives in the device's flash (NVS). Anyone with physical access
   could read it — fine for a personal desk device; don't deploy it somewhere
   untrusted.

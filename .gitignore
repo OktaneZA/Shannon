@@ -14,6 +14,7 @@ secrets.json
 installer/*.local.*
 
 # Build / OS junk
+dist/
 build/
 *.bin
 *.elf

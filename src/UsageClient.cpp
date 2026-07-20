@@ -61,14 +61,12 @@ FetchStatus parseClaudePayload(const String& body, Provider& p) {
   JsonDocument doc;
   if (deserializeJson(doc, body)) return FetchStatus::ParseError;
 
+  // Two rows only, matching Codex and the service: the per-model breakdown is
+  // deliberately dropped so both providers render identically.
   claudeRow(doc["five_hour"].as<JsonObjectConst>(), p.rows[0], "CURRENT SESSION", false);
-  claudeRow(doc["seven_day"].as<JsonObjectConst>(), p.rows[1], "WEEKLY - ALL MODELS", true);
-  if (!doc["seven_day_sonnet"].isNull() || doc["seven_day_opus"].isNull()) {
-    claudeRow(doc["seven_day_sonnet"].as<JsonObjectConst>(), p.rows[2], "WEEKLY - SONNET", true);
-  } else {
-    claudeRow(doc["seven_day_opus"].as<JsonObjectConst>(), p.rows[2], "WEEKLY - OPUS", true);
-  }
-  p.rowCount = 3;
+  claudeRow(doc["seven_day"].as<JsonObjectConst>(), p.rows[1], "WEEKLY", true);
+  p.rows[2].present = false;
+  p.rowCount = 2;
   if (p.plan.isEmpty()) p.plan = PLAN_CLAUDE_DEFAULT;
   p.fetchedAt = time(nullptr);
   return (p.rows[0].present || p.rows[1].present) ? FetchStatus::Ok : FetchStatus::ParseError;
@@ -114,6 +112,76 @@ FetchStatus parseCodexPayload(const String& body, Provider& p) {
   p.rowCount = 2;
   p.fetchedAt = time(nullptr);
   return (p.rows[0].present || p.rows[1].present) ? FetchStatus::Ok : FetchStatus::ParseError;
+}
+
+// ---- service mode: one call, every provider already digested ----
+
+FetchStatus parseServicePayload(const String& body, Provider* providers,
+                                int maxProviders, int& outCount) {
+  outCount = 0;
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) return FetchStatus::ParseError;
+
+  JsonArrayConst arr = doc["providers"].as<JsonArrayConst>();
+  if (arr.isNull()) return FetchStatus::ParseError;
+
+  time_t now = time(nullptr);
+  for (JsonObjectConst po : arr) {
+    if (outCount >= maxProviders) break;
+    Provider& p = providers[outCount];
+
+    const char* name = po["name"] | "";
+    if (!name[0]) continue;
+    p.name = name;
+    p.kind = (String(name) == "Codex") ? ProviderKind::Codex : ProviderKind::Claude;
+    p.plan = po["plan"] | "";
+    p.enabled = true;
+    p.token = "";       // service mode holds no credentials on the device
+    p.account = "";
+
+    int n = 0;
+    for (JsonObjectConst ro : po["rows"].as<JsonArrayConst>()) {
+      if (n >= 3) break;
+      UsageRow& r = p.rows[n];
+      r.present = true;
+      r.label = ro["label"] | "";
+      r.weekly = ro["weekly"] | false;
+      r.utilization = ro["pct"] | 0.0f;
+      r.resetsAt = (time_t)(ro["resets_at"] | 0);
+      n++;
+    }
+    for (int i = n; i < 3; i++) providers[outCount].rows[i].present = false;
+    p.rowCount = n;
+    p.fetchedAt = now;
+    if (n > 0) outCount++;
+  }
+
+  return outCount > 0 ? FetchStatus::Ok : FetchStatus::ParseError;
+}
+
+FetchStatus fetchService(const String& url, const String& secret,
+                         Provider* providers, int maxProviders, int& outCount) {
+  outCount = 0;
+  if (url.isEmpty()) return FetchStatus::NetworkError;
+
+  String full = url;
+  if (full.endsWith("/")) full.remove(full.length() - 1);
+  full += "/usage";
+
+  // Plain HTTP on the LAN: the payload is usage percentages, not credentials.
+  HTTPClient http;
+  if (!http.begin(full)) return FetchStatus::NetworkError;
+  http.setTimeout(15000);
+  if (secret.length()) http.addHeader("Authorization", String("Bearer ") + secret);
+  http.addHeader("accept", "application/json");
+
+  int code = http.GET();
+  String body;
+  if (code == 200) body = http.getString();
+  http.end();
+
+  if (code != 200) return statusFromCode(code);
+  return parseServicePayload(body, providers, maxProviders, outCount);
 }
 
 FetchStatus fetch(Provider& p) {

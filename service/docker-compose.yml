@@ -1,0 +1,28 @@
+# Synology Container Manager -> Project -> Create -> point at this folder.
+#
+# Container Manager builds the image on the NAS from the Dockerfile beside this
+# file, which avoids importing a .tar altogether (Docker Desktop's containerd
+# image store exports OCI-layout tars that DSM's older engine will not read).
+#
+# Before creating the project:
+#   1. create /volume1/docker/shannon   (data dir - holds credentials.json)
+#   2. change SHARED_SECRET below to your own value
+
+services:
+  shannon:
+    build: .
+    container_name: shannon-usage
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      # Holds credentials.json, including the ROTATING refresh token.
+      # Must persist across restarts or the chain breaks and you re-seed.
+      - /volume1/docker/shannon:/data
+    environment:
+      PORT: "8787"
+      DATA_DIR: "/data"
+      SHARED_SECRET: "CHANGE-ME"
+      POLL_INTERVAL_MS: "300000"
+    security_opt:
+      - no-new-privileges:true

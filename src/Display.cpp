@@ -77,37 +77,38 @@ void Display::showStatus(const String& title, const String& msg, uint16_t accent
   }
 }
 
-void Display::drawRow(int y, const UsageRow& r) {
+// tall = the two-row layout, which is the normal case: bigger percentage, a
+// chunkier bar, and the reset line given room. Falls back to the compact
+// treatment if a provider ever reports three rows.
+void Display::drawRow(int y, const UsageRow& r, bool tall) {
   const int x = 8;
   const int W = lcd.width();
   const int wbar = W - 16;
+  const int barH = tall ? 12 : 8;
 
-  // Label (left) + percent (right) on one line
   lcd.setFont(&fonts::FreeSans9pt7b);
   lcd.setTextDatum(lgfx::textdatum::top_left);
   lcd.setTextColor(COL_ACCENT, COL_BG);
-  lcd.drawString(r.label, x, y);
+  lcd.drawString(r.label.c_str(), x, y);
 
   float pct = r.present ? r.utilization : 0.0f;
   uint16_t c = colorFor(pct);
   char pbuf[8];
   snprintf(pbuf, sizeof(pbuf), "%d%%", (int)lroundf(pct));
-  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  lcd.setFont(tall ? &fonts::FreeSansBold18pt7b : &fonts::FreeSansBold12pt7b);
   lcd.setTextColor(r.present ? c : COL_DIM, COL_BG);
   lcd.setTextDatum(lgfx::textdatum::top_right);
-  lcd.drawString(r.present ? pbuf : "—", W - 8, y - 3);
+  lcd.drawString(r.present ? pbuf : "—", W - 8, y - (tall ? 7 : 3));
 
-  // Progress bar
-  int by = y + 16;
-  lcd.fillRoundRect(x, by, wbar, 8, 3, COL_TRACK);
+  int by = y + (tall ? 26 : 16);
+  lcd.fillRoundRect(x, by, wbar, barH, barH / 2, COL_TRACK);
   if (r.present) {
     int fill = (int)(wbar * (pct / 100.0f));
     if (fill < 0) fill = 0;
     if (fill > wbar) fill = wbar;
-    if (fill > 0) lcd.fillRoundRect(x, by, fill, 8, 3, c);
+    if (fill > 0) lcd.fillRoundRect(x, by, fill, barH, barH / 2, c);
   }
 
-  // Reset line
   String reset;
   if (!r.present || r.resetsAt == 0) {
     reset = "Reset —";
@@ -120,7 +121,7 @@ void Display::drawRow(int y, const UsageRow& r) {
   lcd.setFont(&fonts::Font2);
   lcd.setTextColor(COL_DIM, COL_BG);
   lcd.setTextDatum(lgfx::textdatum::top_left);
-  lcd.drawString(reset, x, by + 11);
+  lcd.drawString(reset, x, by + barH + 3);
 }
 
 void Display::renderProvider(const Provider& p, bool stale, const String& footerRight,
@@ -129,26 +130,32 @@ void Display::renderProvider(const Provider& p, bool stale, const String& footer
   lcd.fillScreen(COL_BG);
 
   // Header: provider name (left) + plan (right)
-  lcd.setFont(&fonts::FreeSans9pt7b);
+  const bool tall = p.rowCount <= 2;
+  lcd.setFont(tall ? &fonts::FreeSansBold12pt7b : &fonts::FreeSans9pt7b);
   lcd.setTextDatum(lgfx::textdatum::top_left);
   lcd.setTextColor(COL_TEXT, COL_BG);
-  lcd.drawString(p.name, 8, 2);
+  lcd.drawString(p.name.c_str(), 8, 1);
+  lcd.setFont(&fonts::FreeSans9pt7b);
   lcd.setTextDatum(lgfx::textdatum::top_right);
   lcd.setTextColor(COL_ACCENT, COL_BG);
-  lcd.drawString(p.plan.length() ? p.plan.c_str() : "", W - 8, 2);
-  lcd.drawFastHLine(8, 18, W - 16, COL_TRACK);
+  lcd.drawString(p.plan.length() ? p.plan.c_str() : "", W - 8, tall ? 5 : 2);
+  const int hdrY = tall ? 24 : 18;
+  lcd.drawFastHLine(8, hdrY, W - 16, COL_TRACK);
 
-  // Rows — spaced to fill the height whether there are 2 or 3.
-  int n = p.rowCount > 0 ? p.rowCount : 1;
-  int step = (n >= 3) ? 44 : 62;
-  int y = 22;
+  // Spread the rows across everything between the header and the footer.
+  const int footY = lcd.height() - 15;
+  const int top = hdrY + 6;
+  const int avail = (footY - 4) - top;
+  const int n = p.rowCount > 0 ? p.rowCount : 1;
+  const int step = avail / n;
+  int y = top + (tall ? 4 : 0);
   for (int i = 0; i < p.rowCount; i++) {
-    drawRow(y, p.rows[i]);
+    drawRow(y, p.rows[i], tall);
     y += step;
   }
 
   // Footer
-  int fy = lcd.height() - 15;
+  int fy = footY;
   lcd.drawFastHLine(8, fy - 3, W - 16, COL_TRACK);
   lcd.setFont(&fonts::Font2);
   lcd.setTextDatum(lgfx::textdatum::top_left);

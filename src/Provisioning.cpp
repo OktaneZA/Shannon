@@ -18,9 +18,12 @@ DeviceConfig load() {
   cfg.codexToken = p.getString("x_tok", "");
   cfg.codexAccount = p.getString("x_acct", "");
   cfg.tz = p.getString("tz", DEFAULT_TZ);
+  cfg.serviceUrl = p.getString("svc_url", "");
+  cfg.serviceSecret = p.getString("svc_key", "");
   p.end();
   cfg.valid = !pending && cfg.ssid.length() > 0 &&
-               (cfg.token.length() > 0 || cfg.codexToken.length() > 0);
+               (cfg.serviceUrl.length() > 0 ||
+                cfg.token.length() > 0 || cfg.codexToken.length() > 0);
   return cfg;
 }
 
@@ -40,6 +43,8 @@ bool save(const DeviceConfig& cfg) {
   p.putString("x_tok", cfg.codexToken);
   p.putString("x_acct", cfg.codexAccount);
   p.putString("tz", cfg.tz.length() ? cfg.tz : String(DEFAULT_TZ));
+  p.putString("svc_url", cfg.serviceUrl);
+  p.putString("svc_key", cfg.serviceSecret);
 
   String expectedTz = cfg.tz.length() ? cfg.tz : String(DEFAULT_TZ);
   bool verified = p.getString("ssid", "") == cfg.ssid &&
@@ -47,6 +52,8 @@ bool save(const DeviceConfig& cfg) {
                   p.getString("token", "") == cfg.token &&
                   p.getString("x_tok", "") == cfg.codexToken &&
                   p.getString("x_acct", "") == cfg.codexAccount &&
+                  p.getString("svc_url", "") == cfg.serviceUrl &&
+                  p.getString("svc_key", "") == cfg.serviceSecret &&
                   p.getString("tz", "") == expectedTz;
   if (verified) verified = p.remove("pending");
   p.end();
@@ -76,8 +83,20 @@ bool mergeJsonLine(const String& line, DeviceConfig& cfg, String& error) {
   if (!doc["codex_token"].isNull())   cfg.codexToken = doc["codex_token"].as<const char*>();
   if (!doc["codex_account"].isNull()) cfg.codexAccount = doc["codex_account"].as<const char*>();
   if (!doc["tz"].isNull())            cfg.tz = doc["tz"].as<const char*>();
+  if (!doc["service_url"].isNull())    cfg.serviceUrl = doc["service_url"].as<const char*>();
+  if (!doc["service_secret"].isNull()) cfg.serviceSecret = doc["service_secret"].as<const char*>();
   if (cfg.tz.isEmpty())               cfg.tz = DEFAULT_TZ;
-  if (cfg.ssid.isEmpty() || (cfg.token.isEmpty() && cfg.codexToken.isEmpty())) {
+
+  // Switching to service mode drops any stored provider tokens: the device no
+  // longer needs them, and leaving credentials in NVS defeats the point.
+  if (!doc["service_url"].isNull() && cfg.serviceUrl.length() > 0) {
+    cfg.token = "";
+    cfg.codexToken = "";
+    cfg.codexAccount = "";
+  }
+
+  if (cfg.ssid.isEmpty() ||
+      (cfg.serviceUrl.isEmpty() && cfg.token.isEmpty() && cfg.codexToken.isEmpty())) {
     error = "missing_fields";
     return false;
   }
@@ -133,7 +152,9 @@ bool pollSerialLine() {
   while (Serial.available()) {
     char c = (char)Serial.read();
     if (c == '\n' || c == '\r') {
-      if (buf.length() && buf.indexOf("token") >= 0) {
+      // Accept service-mode lines too - they carry no "token" key at all.
+      if (buf.length() &&
+          (buf.indexOf("token") >= 0 || buf.indexOf("service_url") >= 0)) {
         saved = tryParseAndSave(buf);
       }
       buf = "";

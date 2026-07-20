@@ -55,6 +55,14 @@ static bool serviceWifi() {
 }
 
 static void setupProviders() {
+  if (cfg.usesService()) {
+    // Providers are discovered from the service response; nothing to configure
+    // here, and deliberately no credentials stored on the device.
+    nEnabled = 0;
+    visible = 0;
+    return;
+  }
+
   providers[0] = Provider{};
   providers[0].kind = ProviderKind::Claude;
   providers[0].name = "Claude";
@@ -104,8 +112,15 @@ static void renderVisible() {
     bool stale = (millis() - p.lastGoodMs) > (2 * p.pollIntervalMs);
     display.renderProvider(p, stale, footer, p.status);
   } else if (p.status == FetchStatus::Unauthorized) {
-    display.showStatus(String(p.name) + " re-auth",
-                       "Token expired. Re-run installer with -Refresh.", 0xF9A6);
+    // In service mode a 401 is a mismatched shared secret, not an expired token.
+    if (cfg.usesService()) {
+      display.showStatus("Service auth",
+                         "Rejected by " + cfg.serviceUrl +
+                         ". Check the shared secret.", 0xF9A6);
+    } else {
+      display.showStatus(String(p.name) + " re-auth",
+                         "Token expired. Re-run installer with -Refresh.", 0xF9A6);
+    }
   } else if (p.lastPollMs == 0) {
     display.showStatus(p.name, "Loading usage...", 0xCD9A);
   } else {
@@ -137,6 +152,8 @@ static void pollProvider(int i) {
 }
 
 static bool anyPollDue() {
+  // Service mode before the first successful poll has no providers yet.
+  if (cfg.usesService() && nEnabled == 0) return true;
   for (int k = 0; k < nEnabled; k++) {
     Provider& p = providers[enabledIdx[k]];
     if (p.lastPollMs == 0 ||
@@ -145,12 +162,56 @@ static bool anyPollDue() {
   return false;
 }
 
+// Service mode: one request refreshes every provider at once.
+static void pollService() {
+  int count = 0;
+  FetchStatus s = UsageClient::fetchService(cfg.serviceUrl, cfg.serviceSecret,
+                                            providers, 2, count);
+  unsigned long now = millis();
+
+  if (s == FetchStatus::Ok && count > 0) {
+    nEnabled = 0;
+    for (int i = 0; i < count; i++) {
+      providers[i].status = FetchStatus::Ok;
+      providers[i].haveData = true;
+      providers[i].lastPollMs = now;
+      providers[i].lastGoodMs = now;
+      providers[i].pollIntervalMs = POLL_INTERVAL_MS;
+      enabledIdx[nEnabled++] = i;
+    }
+    if (visible >= nEnabled) visible = 0;
+    return;
+  }
+
+  // Failure: keep whatever was last displayed, but record the status so the
+  // footer shows OFFLINE/RATE LIMITED rather than silently going stale.
+  if (nEnabled == 0) {
+    providers[0].name = "Shannon";
+    providers[0].status = s;
+    providers[0].lastPollMs = now;
+    providers[0].pollIntervalMs = POLL_INTERVAL_MS;
+    enabledIdx[0] = 0;
+    nEnabled = 1;
+    visible = 0;
+  } else {
+    for (int k = 0; k < nEnabled; k++) {
+      providers[enabledIdx[k]].status = s;
+      providers[enabledIdx[k]].lastPollMs = now;
+    }
+  }
+}
+
 static void pollDueProviders() {
   if (!serviceWifi()) {
     if (!wifiStatusShown) {
       display.showStatus("WiFi", "Connecting to " + cfg.ssid + " ...", 0xFD20);
       wifiStatusShown = true;
     }
+    return;
+  }
+  if (cfg.usesService()) {
+    pollService();
+    renderVisible();
     return;
   }
   for (int k = 0; k < nEnabled; k++) {

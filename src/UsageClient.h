@@ -11,4 +11,15 @@ FetchStatus parseClaudePayload(const String& body, Provider& p);
 FetchStatus parseCodexPayload(const String& body, Provider& p);
 
 FetchStatus fetch(Provider& p);
+
+// ---- service mode ----
+// One call to the companion service returns every provider already digested, so
+// the device holds no credentials and never has to refresh anything.
+
+// Fills up to maxProviders entries and sets outCount to how many were populated.
+FetchStatus parseServicePayload(const String& body, Provider* providers,
+                                int maxProviders, int& outCount);
+
+FetchStatus fetchService(const String& url, const String& secret,
+                         Provider* providers, int maxProviders, int& outCount);
 }

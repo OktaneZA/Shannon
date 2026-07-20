@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <Arduino.h>
 
 struct DeviceConfig {
@@ -8,7 +8,16 @@ struct DeviceConfig {
   String codexToken;    // Codex (ChatGPT) access token (JWT)
   String codexAccount;  // Codex ChatGPT-Account-Id
   String tz;            // POSIX TZ string (optional)
-  bool   valid = false; // ssid + at least one provider token present
+
+  // Service mode: when serviceUrl is set the device fetches pre-digested usage
+  // from the companion service and stores NO provider credentials at all. The
+  // service owns the OAuth refresh, so the device never expires.
+  String serviceUrl;    // e.g. "http://192.168.1.50:8787"
+  String serviceSecret; // shared secret for that service
+
+  bool   valid = false; // ssid + (serviceUrl or at least one provider token)
+
+  bool usesService() const { return serviceUrl.length() > 0; }
 };
 
 namespace Provisioning {

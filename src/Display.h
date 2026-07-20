@@ -18,5 +18,5 @@ class Display {
 
  private:
   bool _dimmed = false;
-  void drawRow(int y, const UsageRow& r);
+  void drawRow(int y, const UsageRow& r, bool tall);
 };
